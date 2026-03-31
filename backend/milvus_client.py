@@ -22,12 +22,28 @@ class MilvusManager:
             self.client = MilvusClient(uri=self.uri)
         return self.client
 
-    def init_collection(self, dense_dim: int = 2560):
+    def _schema_dense_dim(self, client: MilvusClient) -> int | None:
+        """若集合已存在，返回 dense_embedding 字段维度；不存在则 None。"""
+        if not client.has_collection(self.collection_name):
+            return None
+        desc = client.describe_collection(self.collection_name)
+        for f in desc.get("fields", []):
+            if f.get("name") == "dense_embedding":
+                dim = (f.get("params") or {}).get("dim")
+                return int(dim) if dim is not None else None
+        return None
+
+    def init_collection(self, dense_dim: int | None = None):
         """
         初始化 Milvus 集合 - 同时支持密集向量和稀疏向量
-        :param dense_dim: 密集向量维度
+        :param dense_dim: 密集向量维度，须与嵌入模型输出一致（默认读 MILVUS_DENSE_DIM，text-embedding-v4 常用 1024）
         """
+        if dense_dim is None:
+            dense_dim = int(os.getenv("MILVUS_DENSE_DIM", "1024"))
         client = self._get_client()
+        existing = self._schema_dense_dim(client)
+        if existing is not None and existing != dense_dim:
+            client.drop_collection(self.collection_name)
         if not client.has_collection(self.collection_name):
             schema = client.create_schema(auto_id=True, enable_dynamic_field=True)
             

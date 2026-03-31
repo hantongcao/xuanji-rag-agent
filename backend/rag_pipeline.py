@@ -5,15 +5,16 @@ from langchain.chat_models import init_chat_model
 from langgraph.graph import StateGraph, END
 from pydantic import BaseModel, Field
 
-from rag_utils import retrieve_documents, step_back_expand, generate_hypothetical_document
-from tools import emit_rag_step
+from .rag_utils import retrieve_documents, step_back_expand, generate_hypothetical_document
+from .tools import emit_rag_step
 
 load_dotenv()
 
 API_KEY = os.getenv("ARK_API_KEY")
 MODEL = os.getenv("MODEL")
 BASE_URL = os.getenv("BASE_URL")
-GRADE_MODEL = os.getenv("GRADE_MODEL", "gpt-4.1")
+# 与主模型共用同一兼容端点（如百炼）；勿默认 gpt-4.1，在 DashScope 上会 404
+GRADE_MODEL = os.getenv("GRADE_MODEL") or MODEL
 
 _grader_model = None
 _router_model = None
@@ -56,7 +57,8 @@ GRADE_PROMPT = (
     "Here is the retrieved document: \n\n {context} \n\n"
     "Here is the user question: {question} \n"
     "If the document contains keyword(s) or semantic meaning related to the user question, grade it as relevant. \n"
-    "Give a binary score 'yes' or 'no' score to indicate whether the document is relevant to the question."
+    "Give a binary score 'yes' or 'no' score to indicate whether the document is relevant to the question.\n"
+    "Reply using json: a single object with field binary_score (yes or no)."
 )
 
 
@@ -196,11 +198,12 @@ def rewrite_question_node(state: RAGState) -> RAGState:
     strategy = "step_back"
     if router:
         prompt = (
-            "请根据用户问题选择最合适的查询扩展策略，仅输出策略名。\n"
+            "请根据用户问题选择最合适的查询扩展策略。\n"
             "- step_back：包含具体名称、日期、代码等细节，需要先理解通用概念的问题。\n"
             "- hyde：模糊、概念性、需要解释或定义的问题。\n"
             "- complex：多步骤、需要分解或综合多种信息的复杂问题。\n"
-            f"用户问题：{question}"
+            f"用户问题：{question}\n"
+            "请用 json 输出一个对象，字段 strategy 为 step_back、hyde、complex 之一。"
         )
         try:
             decision = router.with_structured_output(RewriteStrategy).invoke(

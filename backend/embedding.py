@@ -16,6 +16,10 @@ class EmbeddingService:
         self.base_url = os.getenv("BASE_URL")
         self.embedder = os.getenv("EMBEDDER")
         self.api_key = os.getenv("ARK_API_KEY")
+        # 百炼 text-embedding-v4 单次最多 10 条 input；v2 等为 25 等，见官方文档「最大行数」
+        self._embed_max_batch = max(1, int(os.getenv("EMBEDDING_MAX_BATCH", "10")))
+        # 与 Milvus dense_embedding 维度一致；text-embedding-v3/v4 可通过 dimensions 指定（见百炼文档）
+        self._dense_dim = int(os.getenv("MILVUS_DENSE_DIM", "1024"))
         
         # BM25 参数
         self.k1 = 1.5  # 词频饱和参数
@@ -40,17 +44,30 @@ class EmbeddingService:
             "Authorization": f"Bearer {self.api_key}",
             "Content-Type": "application/json"
         }
-        data = {
-            "model": self.embedder,
-            "input": texts,
-            "encoding_format": "float"
-        }
+        if not texts:
+            return []
 
+        out: list[list[float]] = []
+        url = f"{self.base_url}/embeddings"
         try:
-            response = requests.post(f"{self.base_url}/embeddings", headers=headers, json=data)
-            response.raise_for_status()
-            result = response.json()
-            return [item["embedding"] for item in result["data"]]
+            for start in range(0, len(texts), self._embed_max_batch):
+                chunk = texts[start : start + self._embed_max_batch]
+                data = {
+                    "model": self.embedder,
+                    "input": chunk,
+                    "encoding_format": "float",
+                }
+                # v1/v2 不支持 dimensions；v3/v4 须与集合 schema 维度一致
+                model = (self.embedder or "").lower()
+                if "embedding-v3" in model or "embedding-v4" in model:
+                    data["dimensions"] = self._dense_dim
+                response = requests.post(url, headers=headers, json=data)
+                response.raise_for_status()
+                result = response.json()
+                if "error" in result:
+                    raise Exception(result["error"].get("message", str(result["error"])))
+                out.extend(item["embedding"] for item in result["data"])
+            return out
         except Exception as e:
             raise Exception(f"嵌入 API 调用失败: {str(e)}")
 
